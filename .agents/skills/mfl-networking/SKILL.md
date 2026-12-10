@@ -77,6 +77,18 @@ func unauthorized() (s) {
 }
 ```
 
+### machweb connection model (machin 0.151.0)
+
+Know this before load-testing or comparing with other servers:
+
+- No keep-alive: every response is `Connection: close`, so each request is a new
+  TCP connection and a new thread (machin#830).
+- `listen` / `listen_on` use a fixed backlog of 64 (machin#831).
+- Binary responses are two writes and no `TCP_NODELAY` is set (machin#832).
+- No built-in ETag / `304` or response cache (machin#833).
+
+Check those issues before relying on this list.
+
 ## 4. Handling GET requests
 
 ```mfl

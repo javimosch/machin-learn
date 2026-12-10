@@ -426,6 +426,14 @@ Use the `sed` recipe (see any game `build.sh`) when the binary must be self-cont
 - Before 0.145.0, finished goroutines also leaked a little memory each
   (fixed, machin#726)
 
+### Speed: what to expect, and where it is not the compiler (2026-12-10, machin 0.151.0)
+
+- Compute kernels are about level with hand-written C (`gcc -O3` ~11% ahead on
+  recursive `fib`, ties on mandelbrot, sieve, integer sum). Rewriting MFL in C
+  or assembly is rarely the win. Numbers: machin `bench/native-speed`.
+- For slow **servers** look at the I/O model first: see mfl-networking, "machweb
+  connection model".
+
 ### 20. Channel sends deep-copy values
 
 Values sent over a channel are COPIED (strings fast, slices/maps/structs via JSON). Good for safety across goroutine boundaries, but be aware of the overhead for large data.
