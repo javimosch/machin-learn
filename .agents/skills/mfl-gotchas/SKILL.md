@@ -766,3 +766,38 @@ Do not infer a compiler dead-call bug from absent output. The earlier claim that
 both direct `run` and `encode | run`: an effect that prints and increments a
 global executes even when its return binding is unused. Check early returns,
 fixture coverage, stdout and exit status before filing an optimizer issue.
+
+## From a deterministic software-rendered engine (machin-engine, games/planet; machin 0.153, 2026-12-30)
+
+Found building a CPU-only planet renderer (~15k lines MFL, multi-threaded, Windows desktop app, frames verified by hash across machines). Each item cost real time.
+
+### A struct kept outside `arena {}` whose slices were built inside it points at freed memory
+A long-running HTTP server keeps game state in a struct declared outside the request loop. Int fields survive; **slice fields become garbage after the first request** (huge numbers, flicker). A CLI test of the same code never fails because it uses no `arena`. Package `var`s are promoted to the main arena on assignment, so round-trip each slice field through a global before the block ends:
+```mfl
+var g_en = []int{}
+arena {
+    cs = step(cs, ...)
+    g_en = cs.en     // copies into the main arena
+    cs.en = g_en     // the struct now points at the promoted copy
+}
+```
+Test it: hash the full state in the CLI and return the same hash in a response header from the server (`X-Hash`); a test that replays the same inputs through both fails at once when the four lines are removed.
+
+### Release builds wrap on integer overflow and read past slices silently: run `--safe` (also `--target windows --safe`) before trusting new code
+Two bugs the Linux release build hid, caught by `machin build --safe` (and by a Windows release exe dying with an access violation, 0xC0000005):
+- `slot := (key * 2654435761) & 65535` with a 47-bit `key` overflows int64 (`panic: integer overflow (*)`). Reduce first: `(key % 1000003) * 40503`.
+- A refactor left `while e < st + SPN() * SPN()` where the run length was a parameter: the loop read beyond the end of a slice (`index out of range [2071068] with length 2071068`). Release builds just return garbage.
+Rule: every new program gets a `--safe` run in its test script.
+
+### Do not pass a struct by value to `go fn(...)`; pass numbers, channels and share through globals
+`go draw_worker(cam, w, h, ...)` with `cam` a struct of floats arrived garbled in the worker (the image came out black with only the stars). Ints/floats/channels are fine. Put the struct in a global `[]float` (write it with `cam_store`, rebuild it with `cam_load` inside the worker). Element writes to a global slice from different goroutines at disjoint indices are fine and are how to parallelise fills; do not `append` from workers.
+
+### `append` growth and re-created slices leave garbage in the main arena: preallocate fixed pools
+Warning seen: `goroutine arena passed 1024 MB with no arena { } block active`. Cause: caches that grew by `append` (each doubling leaves the old array behind) and were "reset" by assigning a new `[]float{}` (every reset re-grew them). Fix: `make([]float, n)` once (also `make([]int, n)`; 5M elements is instant), keep counters, reuse slots with least-recently-used eviction, never reallocate. Bonus: the 700 ms frame stalls that looked like "cache misses" were whole-cache resets; pools removed them.
+
+### Time phases with `mono_ns()`, flush logs with `join` on a goroutine
+- `mono_ns()` (monotonic ns) works on Linux and the Windows target; `now_ms()` is too coarse for a 16 ms frame. Keep per-phase ns in a global `[]int`, write one CSV row per frame, and look at percentiles and the worst frames (a 20-line python script is enough). Include a *wall time between frames* column: stalls outside your timed phases (a log flush, the OS) only show up there.
+- Building the CSV with `out = out + row + "\n"` in a loop is O(n²): at 5,000 rows it froze the app for a quarter of a second every 600 frames and the "spike" was the tracer itself. Use `join(rows, "\n")` and run the write from `go trace_flush_bg(...)` guarded by a flag. (The sleep builtin is `sleep(ms)`, not `sleep_ms`.)
+
+### Parallel rendering that gives the same pixels for any thread count
+Private depth/id buffers per thread, then merge keeping the nearest depth and, on a tie, the lowest splat index; make every comparison `z < zb || (z == zb && id < ib)` in the draw too, so the result is independent of order and thread count. Reserve cache slots serially (stable indices), fill them in parallel (each brick is a pure function of its key). Verify with a test that hashes the frame at 1, 2, 4 and 8 threads.

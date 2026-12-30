@@ -441,3 +441,32 @@ A successful SSH headless run does not verify the interactive OpenGL session:
 pixel-town-world also ran its bounded, cursor-free demo in the logged-in
 Windows console via a temporary interactive-token task (principal = current
 identity SID). Verify its exit status and screenshots; remove your test task.
+
+## 15. A native Windows window with no GPU, no SDL, no GL: extern + a header-only C shim (machin-engine `engine/winapp`, 2026-12-30)
+
+`machin build --target windows` (zig) cross-builds from Linux, and an `extern` block can pull in a header you ship, so a ~100-line C shim gives you a real window procedure and a software blit:
+```mfl
+extern "ps" {
+    header "win_shim.h"
+    cflags "-Iengine/winapp"      // relative to where machin build runs
+    link "user32"
+    link "gdi32"
+    fn ps_open(i32, i32, string) i32
+    fn ps_poll() i32
+    fn ps_blit(ptr, i32, i32)     // w*h 32-bit 0x00RRGGBB pixels, top row first
+    fn ps_key(i32) i32            // GetAsyncKeyState, only while the window is foreground
+}
+```
+```c
+/* win_shim.h (header-only; static LRESULT CALLBACK ps_proc handles WM_CLOSE/WM_DESTROY/WM_LBUTTONDOWN, DefWindowProcA for the rest) */
+int ps_open(int w, int h, const char *title) { /* RegisterClassA, AdjustWindowRect, CreateWindowExA(... WS_OVERLAPPEDWINDOW|WS_VISIBLE ...) */ }
+int ps_poll(void) { MSG m; while (PeekMessageA(&m,0,0,0,PM_REMOVE)) { TranslateMessage(&m); DispatchMessageA(&m); } return ps_alive; }
+void ps_blit(void *buf,int w,int h){ /* BITMAPINFOHEADER biHeight=-h, 32 bpp; StretchDIBits(dc, ..., SRCCOPY) with COLORONCOLOR for crisp pixels */ }
+```
+Notes:
+- MFL side: `raw := alloc(w*h*4)`, `poke_i32(raw, i*4, pixel)`, `ps_blit(raw, w, h)`. The pixel int `0xRRGGBB` is already BGRX in little-endian memory.
+- Do not try to avoid the shim by creating a `"STATIC"`/`"BUTTON"` class window: static controls answer `WM_NCHITTEST` with `HTTRANSPARENT`, so the title bar and close button do not work. A real `WNDCLASS` needs a C callback, hence the shim.
+- Mouse look: capture on click, `ClipCursor` + `SetCursorPos` to the centre every poll, accumulate the delta; `SetProcessDPIAware()` first so the blit is not scaled by the OS.
+- The window can be created from a non-interactive session (e.g. a remote command running as SYSTEM): handy for `--selftest N` runs that print timings and a frame hash. To show it to the logged-in user, start it with a scheduled task `/ru <user> /it`.
+- Cap the loop (about 60 fps, 10 fps when not foreground) or it burns every core when nothing changes.
+- Platform-only modules must stay out of the glob that builds the portable binary (a `windows.h` header breaks the Linux build): keep an explicit file list per program.
